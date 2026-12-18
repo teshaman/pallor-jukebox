@@ -52,9 +52,18 @@ const getS = (key) => game.settings.get(WIDGET, key);
 const setS = (key, value) => game.settings.set(WIDGET, key, value);
 const playlistName = () => game.settings.get(MOD, "playlistName") || "Jukebox";
 
+/** The widget's own world settings this module reads and writes. They are private to the widget and may change with it. */
+const WIDGET_SETTINGS = ["currentVideo", "playlists", "currentTime", "googleApiKey"];
+
+function missingWidgetSettings() {
+  return WIDGET_SETTINGS.filter((key) => !game.settings.settings.has(`${WIDGET}.${key}`));
+}
+
 function requireWidget() {
   if (!game.modules.get(WIDGET)?.active) throw new Error(`${LOG} the module "${WIDGET}" (Youtube Player Widget) is not active`);
   if (!game.user.isGM) throw new Error(`${LOG} GM only (the widget's settings are world settings)`);
+  const missing = missingWidgetSettings();
+  if (missing.length) throw new Error(`${LOG} this version of the Youtube Player Widget has no setting "${missing.join('", "')}"; Pallor Jukebox needs an update to match it`);
 }
 
 /** Accepts a bare 11-character id or any YouTube URL (watch, youtu.be, embed, shorts, live). */
@@ -106,7 +115,7 @@ async function youtubeApi(endpoint, params) {
 async function details(ids) {
   if (!ids.length) return [];
   const j = await youtubeApi("videos", { part: "snippet,contentDetails,status", id: ids.join(",") });
-  return j.items.map((v) => {
+  return (j.items ?? []).map((v) => {
     const seconds = isoToSeconds(v.contentDetails?.duration);
     return {
       id: v.id,
@@ -171,7 +180,7 @@ async function search(query, { max = 5, minMinutes } = {}) {
     maxResults: String(Math.min(Math.max(Number(max) || 5, 1), 25)),
     q: query
   });
-  const ids = j.items.map((i) => i.id?.videoId).filter(Boolean);
+  const ids = (j.items ?? []).map((i) => i.id?.videoId).filter(Boolean);
   const found = await details(ids);
   return found.filter((v) => v.embeddable && (!min || (v.seconds ?? 0) >= min * 60));
 }
@@ -270,7 +279,10 @@ function now() {
   const ct = getS("currentTime") ?? {};
   const playlists = getS("playlists") ?? [];
   const active = playlists.find((p) => p.active);
-  const track = active?.tracks.find((t) => t.active) ?? playlists.flatMap((p) => p.tracks).find((t) => t.url === url);
+  // The video that is playing decides the title: after play(x, {save: false}) the active playlist track is another one.
+  const all = playlists.flatMap((p) => p.tracks ?? []);
+  const track = (id ? all.find((t) => t.url === url) ?? all.find((t) => parseVideoId(t.url) === id) : null)
+    ?? (id ? null : active?.tracks?.find((t) => t.active));
   const player = ui.sidebarVideoPlayer?.YTPlayer;
   let state = null, time = null, title = null;
   try {
@@ -315,7 +327,7 @@ async function remove(input) {
   if (!jb) return list();
   const before = jb.tracks.length;
   const needle = String(input ?? "").trim().toLowerCase();
-  jb.tracks = jb.tracks.filter((t) => (id ? parseVideoId(t.url) !== id : t.title.toLowerCase() !== needle));
+  jb.tracks = jb.tracks.filter((t) => (id ? parseVideoId(t.url) !== id : String(t.title ?? "").toLowerCase() !== needle));
   if (jb.tracks.length !== before) await setS("playlists", playlists);
   return list();
 }
@@ -335,6 +347,11 @@ Hooks.once("ready", () => {
   const mod = game.modules.get(MOD);
   if (mod) mod.api = api;
   globalThis.PallorJukebox = api;
-  if (!game.modules.get(WIDGET)?.active) console.warn(LOG, `"${WIDGET}" is not active; the API will refuse every call`);
-  else console.log(LOG, "ready");
+  if (!game.modules.get(WIDGET)?.active) return console.warn(LOG, `"${WIDGET}" is not active; the API will refuse every call`);
+  const missing = missingWidgetSettings();
+  if (missing.length) {
+    const text = `the Youtube Player Widget no longer has the setting "${missing.join('", "')}" this module drives. Pallor Jukebox needs an update; until then its calls are refused.`;
+    console.error(LOG, text);
+    if (game.user.isGM) ui.notifications.error(`Pallor Jukebox: ${text}`, { permanent: true });
+  } else console.log(LOG, "ready");
 });
